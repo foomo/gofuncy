@@ -46,6 +46,7 @@ func WaitWithStop(ctx context.Context, fn func(ctx context.Context, stop StopFun
 
 	go func() {
 		defer close(done)
+		defer cancel()
 
 		if o.limiter != nil {
 			defer o.limiter.Release(1)

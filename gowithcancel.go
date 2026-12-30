@@ -35,6 +35,8 @@ func GoWithCancel(ctx context.Context, fn Func, opts ...GoOption) StopFunc {
 	}
 
 	go func(ctx context.Context) {
+		defer cancel()
+
 		if o.limiter != nil {
 			defer o.limiter.Release(1)
 		}

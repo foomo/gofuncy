@@ -142,3 +142,20 @@ func TestStartWithStop_canceledContext(t *testing.T) {
 		t.Fatal("timed out waiting for context error")
 	}
 }
+
+func TestStartWithStop_releasesContextOnReturn(t *testing.T) {
+	t.Parallel()
+
+	ctxs := make(chan context.Context, 1)
+
+	gofuncy.StartWithStop(t.Context(), func(ctx context.Context, _ gofuncy.StopFunc) error {
+		ctxs <- ctx
+		return nil
+	})
+
+	select {
+	case <-(<-ctxs).Done():
+	case <-time.After(time.Second):
+		t.Fatal("context was not released after fn returned")
+	}
+}

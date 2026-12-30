@@ -61,6 +61,7 @@ type CircuitBreaker struct {
 	state        CircuitState
 	failures     int
 	lastFailedAt time.Time
+	generation   uint64 // incremented on every state change
 	cfg          circuitBreakerConfig
 }
 
@@ -90,6 +91,8 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 
 	return func(fn Func) Func {
 		return func(ctx context.Context) error {
+			var generation uint64
+
 			cb.mu.Lock()
 
 			switch cb.state {
@@ -103,6 +106,7 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 				}
 				// Cooldown elapsed — transition to half-open for a probe
 				notify, from := cb.transition(CircuitHalfOpen)
+				generation = cb.generation
 				cb.mu.Unlock()
 
 				if notify != nil {
@@ -118,53 +122,59 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 				return ErrCircuitOpen
 
 			default: // CircuitClosed
+				generation = cb.generation
 				cb.mu.Unlock()
 			}
 
 			err := fn(ctx)
-
-			cb.mu.Lock()
-
-			var (
-				notify       func(CircuitState, CircuitState)
-				from         CircuitState
-				transitionTo CircuitState
-			)
-
-			if err != nil && cb.cfg.failureIf(err) {
-				cb.failures++
-				cb.lastFailedAt = time.Now()
-
-				if cb.failures >= cb.cfg.threshold {
-					notify, from = cb.transition(CircuitOpen)
-					transitionTo = CircuitOpen
-				}
-
-				cb.mu.Unlock()
-
-				if notify != nil {
-					notify(from, transitionTo)
-				}
-
-				return err
-			}
-
-			// Success — reset
-			cb.failures = 0
-
-			if cb.state == CircuitHalfOpen {
-				notify, from = cb.transition(CircuitClosed)
-				transitionTo = CircuitClosed
-			}
-
-			cb.mu.Unlock()
-
-			if notify != nil {
-				notify(from, transitionTo)
-			}
+			cb.record(generation, err)
 
 			return err
 		}
+	}
+}
+
+// record applies the result of a call that was admitted in the given generation.
+// Results from an earlier generation are stale and do not affect the state.
+func (cb *CircuitBreaker) record(generation uint64, err error) {
+	failed := err != nil && cb.cfg.failureIf(err)
+
+	cb.mu.Lock()
+
+	if generation != cb.generation {
+		cb.mu.Unlock()
+		return
+	}
+
+	to := cb.state
+
+	switch {
+	case failed:
+		cb.failures++
+		cb.lastFailedAt = time.Now()
+
+		if cb.state == CircuitHalfOpen || cb.failures >= cb.cfg.threshold {
+			to = CircuitOpen
+		}
+	case err == nil:
+		cb.failures = 0
+		to = CircuitClosed
+	case cb.state == CircuitHalfOpen:
+		// Ignored error: the probe is inconclusive. The cooldown has already
+		// elapsed, so the next call probes again.
+		to = CircuitOpen
+	}
+
+	if to == cb.state {
+		cb.mu.Unlock()
+		return
+	}
+
+	notify, from := cb.transition(to)
+	cb.mu.Unlock()
+
+	if notify != nil {
+		notify(from, to)
 	}
 }
 
@@ -173,6 +183,7 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 func (cb *CircuitBreaker) transition(to CircuitState) (func(CircuitState, CircuitState), CircuitState) {
 	prev := cb.state
 	cb.state = to
+	cb.generation++
 
 	if cb.cfg.onStateChange != nil && prev != to {
 		return cb.cfg.onStateChange, prev
@@ -199,6 +210,7 @@ func CircuitBreakerCooldown(d time.Duration) CircuitBreakerOption {
 
 // CircuitBreakerIf sets a custom function to determine whether an error counts
 // as a failure. By default, all errors except context errors and panics count.
+// Errors that do not count neither reset the failure count nor close the circuit.
 func CircuitBreakerIf(fn func(error) bool) CircuitBreakerOption {
 	return func(c *circuitBreakerConfig) {
 		c.failureIf = fn

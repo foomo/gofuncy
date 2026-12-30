@@ -752,7 +752,7 @@
         "emit": [
           [
             1,
-            "err"
+            "late"
           ]
         ]
       },
@@ -791,8 +791,8 @@
         ]
       }
     ],
-    "note": "Threshold 2. Calls 3 and 4 get ErrCircuitOpen. Call 5 runs after the cooldown.",
-    "alt": "A circuit breaker with threshold 2 lets 2 failed calls through, then rejects calls 3 and 4 with ErrCircuitOpen. After the cooldown, call 5 succeeds and closes the breaker."
+    "note": "Threshold 2. late is a timeout. Calls 3 and 4 get ErrCircuitOpen. Call 5 runs after the cooldown.",
+    "alt": "A circuit breaker with threshold 2 counts an error and a timeout, then rejects calls 3 and 4 with ErrCircuitOpen. After the cooldown, call 5 succeeds and closes the breaker."
   },
   "fallback": {
     "op": "WithFallback(fn)",

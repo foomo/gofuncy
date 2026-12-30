@@ -392,8 +392,8 @@ func TestCircuitBreaker_ignoredErrorDoesNotCloseHalfOpen(t *testing.T) {
 
 	// An inconclusive probe returns to open
 	require.ErrorIs(t, gofuncy.Do(t.Context(), func(context.Context) error {
-		return context.DeadlineExceeded
-	}, gofuncy.WithCircuitBreaker(cb)), context.DeadlineExceeded)
+		return context.Canceled
+	}, gofuncy.WithCircuitBreaker(cb)), context.Canceled)
 
 	// The next call probes again without another cooldown
 	require.NoError(t, gofuncy.Do(t.Context(), func(context.Context) error {
@@ -418,7 +418,7 @@ func TestCircuitBreaker_ignoredErrorKeepsFailureCount(t *testing.T) {
 	)
 	fail := errors.New("fail")
 
-	for _, want := range []error{fail, context.DeadlineExceeded, fail} {
+	for _, want := range []error{fail, context.Canceled, fail} {
 		require.ErrorIs(t, gofuncy.Do(t.Context(), func(context.Context) error {
 			return want
 		}, gofuncy.WithCircuitBreaker(cb)), want)
@@ -427,4 +427,50 @@ func TestCircuitBreaker_ignoredErrorKeepsFailureCount(t *testing.T) {
 	require.ErrorIs(t, gofuncy.Do(t.Context(), func(context.Context) error {
 		return nil
 	}, gofuncy.WithCircuitBreaker(cb)), gofuncy.ErrCircuitOpen)
+}
+
+func TestCircuitBreaker_timeoutCountsAsFailure(t *testing.T) {
+	t.Parallel()
+
+	cb := gofuncy.NewCircuitBreaker(
+		gofuncy.CircuitBreakerThreshold(2),
+		gofuncy.CircuitBreakerCooldown(time.Hour),
+	)
+	hang := func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+
+	for range 2 {
+		require.ErrorIs(t, gofuncy.Do(t.Context(), hang,
+			gofuncy.WithTimeout(time.Millisecond),
+			gofuncy.WithCircuitBreaker(cb),
+		), context.DeadlineExceeded)
+	}
+
+	require.ErrorIs(t, gofuncy.Do(t.Context(), hang, gofuncy.WithCircuitBreaker(cb)), gofuncy.ErrCircuitOpen)
+}
+
+func TestCircuitBreaker_ignoresCallerDeadline(t *testing.T) {
+	t.Parallel()
+
+	cb := gofuncy.NewCircuitBreaker(
+		gofuncy.CircuitBreakerThreshold(1),
+		gofuncy.CircuitBreakerCooldown(time.Hour),
+	)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancel()
+
+	require.ErrorIs(t, gofuncy.Do(ctx, func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	},
+		gofuncy.WithTimeout(time.Hour),
+		gofuncy.WithCircuitBreaker(cb),
+	), context.DeadlineExceeded)
+
+	require.NoError(t, gofuncy.Do(t.Context(), func(context.Context) error {
+		return nil
+	}, gofuncy.WithCircuitBreaker(cb)))
 }

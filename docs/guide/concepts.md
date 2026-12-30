@@ -183,7 +183,7 @@ Stops calling a broken dependency after repeated failures:
 
 ::: code-group
 
-<div class="vp-block active" data-title="Diagram"><img src="./diagrams/breaker.svg" alt="A circuit breaker with threshold 2 lets 2 failed calls through, then rejects calls 3 and 4 with ErrCircuitOpen. After the cooldown, call 5 succeeds and closes the breaker."></div>
+<div class="vp-block active" data-title="Diagram"><img src="./diagrams/breaker.svg" alt="A circuit breaker with threshold 2 counts an error and a timeout, then rejects calls 3 and 4 with ErrCircuitOpen. After the cooldown, call 5 succeeds and closes the breaker."></div>
 
 ```go [Code]
 var apiBreaker = gofuncy.NewCircuitBreaker(
@@ -199,6 +199,8 @@ gofuncy.Go(ctx, callAPI,
 :::
 
 The circuit breaker is stateful — share a single instance across all calls to the same dependency.
+
+By default, all errors count as failures except `context.Canceled`, `*PanicError`, and a `context.DeadlineExceeded` that comes from the caller's own context. A timeout from `WithTimeout` counts, so a dependency that hangs opens the circuit. Set `WithTimeout` shorter than the caller's deadline, and use `CircuitBreakerIf` to change which errors count.
 
 ### Fallback
 

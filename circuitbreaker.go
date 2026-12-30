@@ -24,7 +24,7 @@ type CircuitBreakerOption func(*circuitBreakerConfig)
 type circuitBreakerConfig struct {
 	threshold     int
 	cooldown      time.Duration
-	failureIf     func(error) bool
+	failureIf     func(error) bool // nil selects defaultCircuitBreakerFailureIf
 	onStateChange func(from, to CircuitState)
 }
 
@@ -71,7 +71,6 @@ func NewCircuitBreaker(opts ...CircuitBreakerOption) *CircuitBreaker {
 		cfg: circuitBreakerConfig{
 			threshold: 5,
 			cooldown:  30 * time.Second,
-			failureIf: defaultCircuitBreakerFailureIf,
 		},
 	}
 
@@ -127,7 +126,7 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 			}
 
 			err := fn(ctx)
-			cb.record(generation, err)
+			cb.record(ctx, generation, err)
 
 			return err
 		}
@@ -136,8 +135,8 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 
 // record applies the result of a call that was admitted in the given generation.
 // Results from an earlier generation are stale and do not affect the state.
-func (cb *CircuitBreaker) record(generation uint64, err error) {
-	failed := err != nil && cb.cfg.failureIf(err)
+func (cb *CircuitBreaker) record(ctx context.Context, generation uint64, err error) {
+	failed := err != nil && cb.isFailure(ctx, err)
 
 	cb.mu.Lock()
 
@@ -178,6 +177,15 @@ func (cb *CircuitBreaker) record(generation uint64, err error) {
 	}
 }
 
+// isFailure reports whether err counts as a failure of the protected dependency.
+func (cb *CircuitBreaker) isFailure(ctx context.Context, err error) bool {
+	if cb.cfg.failureIf != nil {
+		return cb.cfg.failureIf(err)
+	}
+
+	return defaultCircuitBreakerFailureIf(ctx, err)
+}
+
 // transition sets the new state and returns the callback to invoke after
 // the mutex is released (if any). Must be called while cb.mu is held.
 func (cb *CircuitBreaker) transition(to CircuitState) (func(CircuitState, CircuitState), CircuitState) {
@@ -209,7 +217,9 @@ func CircuitBreakerCooldown(d time.Duration) CircuitBreakerOption {
 }
 
 // CircuitBreakerIf sets a custom function to determine whether an error counts
-// as a failure. By default, all errors except context errors and panics count.
+// as a failure. By default, all errors count except context.Canceled, panics, and
+// context.DeadlineExceeded when the caller's own context has ended. A timeout from
+// WithTimeout or from within the function therefore counts.
 // Errors that do not count neither reset the failure count nor close the circuit.
 func CircuitBreakerIf(fn func(error) bool) CircuitBreakerOption {
 	return func(c *circuitBreakerConfig) {
@@ -225,8 +235,15 @@ func CircuitBreakerOnStateChange(fn func(from, to CircuitState)) CircuitBreakerO
 	}
 }
 
-func defaultCircuitBreakerFailureIf(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+// defaultCircuitBreakerFailureIf counts all errors except cancellations, panics,
+// and timeouts caused by the caller's context. ctx is the caller's context, which
+// is still active when only a per-call timeout has expired.
+func defaultCircuitBreakerFailureIf(ctx context.Context, err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() != nil {
 		return false
 	}
 

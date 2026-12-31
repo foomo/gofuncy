@@ -310,4 +310,4 @@ gofuncy.Go(ctx, fn,
 )
 ```
 
-All metrics use the scope name `github.com/foomo/gofuncy` and the OpenTelemetry schema URL `https://opentelemetry.io/schemas/v1.40.0`.
+All metrics use the scope name `github.com/foomo/gofuncy` and the OpenTelemetry schema URL `https://opentelemetry.io/schemas/1.45.0`.

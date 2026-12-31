@@ -3,6 +3,9 @@ name: Test Branch
 on:
   pull_request:
   workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        required: false
   workflow_dispatch:
 
 concurrency:
@@ -31,18 +34,10 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
+            ~/.cache/golangci-lint
           key: go-${{ runner.os }}-${{ hashFiles('.mise.toml', '**/go.sum') }}
           restore-keys: |
             go-${{ runner.os }}-
-
-      - name: Setup golangci-lint cache
-        # https://github.com/actions/cache/releases
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/golangci-lint
-          key: golangci-lint-${{ runner.os }}-${{ hashFiles('**/go.mod') }}
-          restore-keys: |
-            golangci-lint-${{ runner.os }}-
 
       - name: Run tidy
         run: make tidy && git diff --exit-code

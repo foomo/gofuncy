@@ -27,7 +27,7 @@ When no options are passed, the following defaults apply:
 
 | Setting | Default |
 |---------|---------|
-| Name | Function-specific (e.g. `"gofuncy.go"`, `"gofuncy.group"`) |
+| Name | Function-specific (e.g. `"gofuncy.go"`, `"gofuncy.all"`). `Do` and `NewGroup` use `"noname"`. |
 | Tracing | Enabled |
 | Started counter | Enabled |
 | Error counter | Enabled |
@@ -57,17 +57,12 @@ For custom ordering, use `WithMiddleware` with the middleware constructors (`Ret
 
 ## Option Merging in Group.Add
 
-When you pass options to `Group.Add`, they are merged on top of the group's options using these rules:
+When you pass options to `Group.Add`, they are applied on top of the group's options using these rules:
 
-| Field type | Merge rule |
-|-----------|------------|
-| `string` (name) | Override if non-empty |
-| `*slog.Logger` | Override if non-nil |
-| `[]Middleware` | Append |
-| `time.Duration` | Override if > 0 |
-| `bool` (metrics/tracing) | OR (enable, never disable) |
-| `MeterProvider` / `TracerProvider` | Override if non-nil |
-| `*semaphore.Weighted` | Override if non-nil |
-| `*CircuitBreaker` | Override if non-nil |
-| Retry / Fallback | Override if set |
-| `limit`, `failFast` | Not merged (group-only) |
+| Option | Rule |
+|--------|------|
+| `WithMiddleware` | Appended to the group middlewares |
+| `WithoutTracing`, `WithoutStartedCounter`, `WithoutErrorCounter`, `WithoutActiveUpDownCounter` | Disable the telemetry for this function only |
+| `WithErrorHandler` | No effect, because `Wait` returns the errors |
+| `WithLimit`, `WithFailFast` | Only available on the group |
+| All other options | Override the group value |

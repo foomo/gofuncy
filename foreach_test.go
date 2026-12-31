@@ -199,3 +199,18 @@ func TestAll_contextCancel(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.Canceled)
 }
+
+func TestAll_defaultName(t *testing.T) {
+	t.Parallel()
+
+	for want, opts := range map[string][]gofuncy.GroupOption{
+		"gofuncy.all": nil,
+		"custom":      {gofuncy.WithName("custom")},
+	} {
+		err := gofuncy.All(t.Context(), []int{1}, func(ctx context.Context, _ int) error {
+			assert.Equal(t, want, gofuncy.NameFromContext(ctx))
+			return nil
+		}, opts...)
+		require.NoError(t, err)
+	}
+}

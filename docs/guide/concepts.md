@@ -21,7 +21,7 @@ gofuncy uses functional options to configure behavior. There are three option ca
 
 Options are implemented as interfaces (`GoOption` and `GroupOption`), so the compiler prevents you from passing a group-only option to `Go()` or a go-only option to `NewGroup()`.
 
-Use `WithName` to set a custom label for telemetry and context injection. When omitted, each function uses a low-cardinality default (e.g. `"gofuncy.go"`, `"gofuncy.group"`):
+Use `WithName` to set a custom label for telemetry and context injection. When omitted, each function uses a low-cardinality default (e.g. `"gofuncy.go"`, `"gofuncy.all"`). `Do` and `NewGroup` use `"noname"`:
 
 ```go
 // Default name: "gofuncy.go"
@@ -34,7 +34,7 @@ gofuncy.Go(ctx, fn, gofuncy.WithName("worker"), gofuncy.WithTimeout(5*time.Secon
 g := gofuncy.NewGroup(ctx, gofuncy.WithLimit(10), gofuncy.WithFailFast())
 ```
 
-When you pass options to `Group.Add`, they are **merged** on top of the group's options. Booleans are OR'd, slices are appended, and non-zero values override.
+When you pass options to `Group.Add`, they are applied on top of the group's options. Middlewares are appended, and all other options override the group value.
 
 See the full [Options reference](/api/options) for every available option.
 
@@ -147,7 +147,7 @@ gofuncy.Go(ctx, fn2, gofuncy.WithLimiter(limiter))
 :::
 
 ::: warning
-`WithLimiter` acquires the semaphore **before** spawning the goroutine. If the context is cancelled while waiting, the error is handled immediately and the goroutine is not started.
+`WithLimiter` acquires the semaphore **before** spawning the goroutine. In a group that also has `WithLimit`, both limits apply. If the context is cancelled while waiting, the error is handled immediately and the goroutine is not started.
 :::
 
 ## Resilience

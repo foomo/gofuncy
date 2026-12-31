@@ -20,11 +20,7 @@ const (
 	NameNoName string = "noname"
 )
 
-const (
-	contextKeyName contextKey = iota
-	contextKeyParent
-	contextKeyRoutine
-)
+const contextKeyRoutine contextKey = iota
 
 // routineInfo stores both name and parent in a single context value to reduce allocations.
 type routineInfo struct {
@@ -47,38 +43,24 @@ func (c Context) Parent() string {
 	return ParentFromContext(c)
 }
 
-// Root returns the context with the `root` name set
+// Root returns the context with the `root` name set and no parent
 func (c Context) Root() context.Context {
-	return injectNameIntoContext(c.Context, NameRoot)
+	return injectRoutineIntoContext(c.Context, NameRoot, "")
 }
 
 // NameFromContext extracts the routine name from the given context, falling back to a default "noname" if not found.
 func NameFromContext(ctx context.Context) string {
-	// check combined key first
 	if ri, ok := ctx.Value(contextKeyRoutine).(routineInfo); ok {
 		return ri.name
-	}
-
-	if value, ok := ctx.Value(contextKeyName).(string); ok {
-		return value
 	}
 
 	return NameNoName
 }
 
-func injectParentIntoContext(ctx context.Context, name string) context.Context {
-	return context.WithValue(ctx, contextKeyParent, name)
-}
-
 // ParentFromContext extracts the parent routine name from the given context.
 func ParentFromContext(ctx context.Context) string {
-	// check combined key first
 	if ri, ok := ctx.Value(contextKeyRoutine).(routineInfo); ok {
 		return ri.parent
-	}
-
-	if value, ok := ctx.Value(contextKeyParent).(string); ok {
-		return value
 	}
 
 	return ""
@@ -86,8 +68,4 @@ func ParentFromContext(ctx context.Context) string {
 
 func injectRoutineIntoContext(ctx context.Context, name, parent string) context.Context {
 	return context.WithValue(ctx, contextKeyRoutine, routineInfo{name: name, parent: parent})
-}
-
-func injectNameIntoContext(ctx context.Context, name string) context.Context {
-	return context.WithValue(ctx, contextKeyName, name)
 }

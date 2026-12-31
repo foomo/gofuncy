@@ -6,8 +6,6 @@ on:
       - v*.*.*
   workflow_dispatch:
 
-# The called test workflow uses "${{ github.workflow }}-..." as its group, so this
-# group needs a different name.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false

@@ -90,7 +90,11 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 
 	return func(fn Func) Func {
 		return func(ctx context.Context) error {
-			var generation uint64
+			var (
+				generation uint64
+				notify     func(CircuitState, CircuitState)
+				from       CircuitState
+			)
 
 			cb.mu.Lock()
 
@@ -104,13 +108,9 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 					return ErrCircuitOpen
 				}
 				// Cooldown elapsed — transition to half-open for a probe
-				notify, from := cb.transition(CircuitHalfOpen)
+				notify, from = cb.transition(CircuitHalfOpen)
 				generation = cb.generation
 				cb.mu.Unlock()
-
-				if notify != nil {
-					notify(from, CircuitHalfOpen)
-				}
 
 			case CircuitHalfOpen:
 				// Another probe is already in flight; reject
@@ -125,8 +125,24 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 				cb.mu.Unlock()
 			}
 
+			// A panic in fn or a callback must not leave the circuit half-open.
+			completed := false
+
+			defer func() {
+				if !completed {
+					cb.record(generation, false, false)
+				}
+			}()
+
+			if notify != nil {
+				notify(from, CircuitHalfOpen)
+			}
+
 			err := fn(ctx)
-			cb.record(ctx, generation, err)
+			failed := err != nil && cb.isFailure(ctx, err)
+			completed = true
+
+			cb.record(generation, failed, err == nil)
 
 			return err
 		}
@@ -134,10 +150,9 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 }
 
 // record applies the result of a call that was admitted in the given generation.
+// A call that neither failed nor succeeded ended with an ignored error or a panic.
 // Results from an earlier generation are stale and do not affect the state.
-func (cb *CircuitBreaker) record(ctx context.Context, generation uint64, err error) {
-	failed := err != nil && cb.isFailure(ctx, err)
-
+func (cb *CircuitBreaker) record(generation uint64, failed, succeeded bool) {
 	cb.mu.Lock()
 
 	if generation != cb.generation {
@@ -155,11 +170,11 @@ func (cb *CircuitBreaker) record(ctx context.Context, generation uint64, err err
 		if cb.state == CircuitHalfOpen || cb.failures >= cb.cfg.threshold {
 			to = CircuitOpen
 		}
-	case err == nil:
+	case succeeded:
 		cb.failures = 0
 		to = CircuitClosed
 	case cb.state == CircuitHalfOpen:
-		// Ignored error: the probe is inconclusive. The cooldown has already
+		// The probe is inconclusive. The cooldown has already
 		// elapsed, so the next call probes again.
 		to = CircuitOpen
 	}

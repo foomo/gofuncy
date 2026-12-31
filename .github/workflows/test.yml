@@ -41,6 +41,9 @@ jobs:
       - name: Run tidy
         run: make tidy && git diff --exit-code
 
+      - name: Run actionlint
+        run: make actionlint
+
       - name: Run generate
         run: make generate && git diff --exit-code
 
@@ -48,7 +51,7 @@ jobs:
         run: make lint
 
       - name: Run tests
-        run: make test
+        run: make test.race
 
       - name: Run audit
         run: make audit

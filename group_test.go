@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,11 +13,15 @@ import (
 
 	goslog "github.com/foomo/go/slog"
 	"github.com/foomo/gofuncy"
+	"github.com/foomo/gofuncy/semconv"
 	"github.com/foomo/opentelemetry-go/exporters/glossy/glossymetric"
 	"github.com/foomo/opentelemetry-go/exporters/glossy/glossytrace"
 	oteltesting "github.com/foomo/opentelemetry-go/testing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -865,49 +870,127 @@ func TestGroup_externalContextCancel(t *testing.T) {
 func TestGroup_limiterAndLimitSimultaneously(t *testing.T) {
 	t.Parallel()
 
-	// When both limiter and limit are set, the limiter takes precedence
-	// (group.go: the `else if g.sem != nil` path is skipped when o.limiter != nil).
-	const limiterWeight = 3
-
-	var (
-		active  atomic.Int32
-		maxSeen atomic.Int32
-	)
-
-	sem := semaphore.NewWeighted(int64(limiterWeight))
-
-	g := gofuncy.NewGroup(t.Context(),
-		gofuncy.WithLimiter(sem),
-		gofuncy.WithLimit(1), // should be ignored
-		gofuncy.WithoutTracing(),
-		gofuncy.WithoutStartedCounter(),
-		gofuncy.WithoutErrorCounter(),
-		gofuncy.WithoutActiveUpDownCounter(),
-	)
-
-	for range 10 {
-		g.Add(func(ctx context.Context) error {
-			cur := active.Add(1)
-
-			for {
-				old := maxSeen.Load()
-				if cur <= old || maxSeen.CompareAndSwap(old, cur) {
-					break
-				}
-			}
-
-			time.Sleep(10 * time.Millisecond)
-			active.Add(-1)
-
-			return nil
-		})
+	tests := map[string]struct{ limit, limiter, want int }{
+		"limit is lower":   {limit: 2, limiter: 5, want: 2},
+		"limiter is lower": {limit: 5, limiter: 2, want: 2},
 	}
 
-	err := g.Wait()
-	require.NoError(t, err)
-	// If limit(1) were honored, maxSeen would be 1. Limiter allows 3.
-	assert.LessOrEqual(t, maxSeen.Load(), int32(limiterWeight))
-	assert.Greater(t, maxSeen.Load(), int32(1), "limiter should allow more than 1 concurrent goroutine")
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var active, maxSeen atomic.Int32
+
+			sem := semaphore.NewWeighted(int64(tt.limiter))
+			g := gofuncy.NewGroup(t.Context(), gofuncy.WithLimiter(sem), gofuncy.WithLimit(tt.limit))
+
+			for range 20 {
+				g.Add(func(ctx context.Context) error {
+					cur := active.Add(1)
+					defer active.Add(-1)
+
+					for {
+						old := maxSeen.Load()
+						if cur <= old || maxSeen.CompareAndSwap(old, cur) {
+							break
+						}
+					}
+
+					time.Sleep(5 * time.Millisecond)
+
+					return nil
+				})
+			}
+
+			require.NoError(t, g.Wait())
+			assert.LessOrEqual(t, int(maxSeen.Load()), tt.want)
+			assert.True(t, sem.TryAcquire(int64(tt.limiter)), "all limiter slots are released")
+		})
+	}
+}
+
+func TestGroup_addDefaultName(t *testing.T) {
+	t.Parallel()
+
+	name := func(want string) gofuncy.Func {
+		return func(ctx context.Context) error {
+			assert.Equal(t, want, gofuncy.NameFromContext(ctx))
+			return nil
+		}
+	}
+
+	g := gofuncy.NewGroup(t.Context())
+	g.Add(name("gofuncy.group.add"))
+	g.Add(name("task"), gofuncy.WithName("task"))
+	require.NoError(t, g.Wait())
+
+	g = gofuncy.NewGroup(t.Context(), gofuncy.WithName("group"))
+	g.Add(name("group"))
+	require.NoError(t, g.Wait())
+}
+
+func TestGroup_addOverridesGroupOptions(t *testing.T) {
+	t.Parallel()
+
+	exporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	noop := func(context.Context) error { return nil }
+
+	g := gofuncy.NewGroup(t.Context(), gofuncy.WithTracerProvider(tp), gofuncy.WithTimeout(time.Hour))
+	addFromHelper := func() { g.Add(noop, gofuncy.WithName("skipped"), gofuncy.WithCallerSkip(1)) }
+
+	g.Add(noop, gofuncy.WithName("untraced"), gofuncy.WithoutTracing())
+	g.Add(func(ctx context.Context) error {
+		_, ok := ctx.Deadline()
+		assert.False(t, ok)
+
+		return nil
+	}, gofuncy.WithName("no timeout"), gofuncy.WithTimeout(0))
+	addFromHelper()
+	require.NoError(t, g.Wait())
+
+	functions := map[string]string{}
+
+	for _, span := range exporter.GetSpans() {
+		attrs := attribute.NewSet(span.Attributes...)
+		if name, ok := attrs.Value(semconv.RoutineNameKey); ok {
+			function, _ := attrs.Value("code.function.name")
+			functions[name.AsString()] = function.AsString()
+		}
+	}
+
+	assert.NotContains(t, functions, "untraced")
+	assert.Contains(t, functions, "no timeout")
+	assert.True(t, strings.HasSuffix(functions["skipped"], "TestGroup_addOverridesGroupOptions"), functions["skipped"])
+}
+
+func TestGroup_addMiddlewareDoesNotLeak(t *testing.T) {
+	t.Parallel()
+
+	var calls [3]atomic.Int32
+
+	count := func(i int) gofuncy.Middleware {
+		return func(fn gofuncy.Func) gofuncy.Func {
+			return func(ctx context.Context) error {
+				calls[i].Add(1)
+				return fn(ctx)
+			}
+		}
+	}
+	noop := func(context.Context) error { return nil }
+
+	// Three appends leave spare capacity in the group's slice
+	g := gofuncy.NewGroup(t.Context(),
+		gofuncy.WithMiddleware(count(0)), gofuncy.WithMiddleware(count(0)), gofuncy.WithMiddleware(count(0)),
+	)
+	g.Add(noop, gofuncy.WithMiddleware(count(1)))
+	g.Add(noop, gofuncy.WithMiddleware(count(2)))
+	g.Add(noop)
+	require.NoError(t, g.Wait())
+
+	assert.Equal(t, int32(9), calls[0].Load())
+	assert.Equal(t, int32(1), calls[1].Load())
+	assert.Equal(t, int32(1), calls[2].Load())
 }
 
 func TestGroup_failFastCancelPropagation(t *testing.T) {

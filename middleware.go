@@ -28,9 +28,9 @@ func withContextInjection(fn Func, name string) Func {
 		case hasParent && hasName:
 			ctx = injectRoutineIntoContext(ctx, name, routineName)
 		case hasParent:
-			ctx = injectParentIntoContext(ctx, routineName)
+			ctx = injectRoutineIntoContext(ctx, routineName, routineName)
 		case hasName:
-			ctx = injectNameIntoContext(ctx, name)
+			ctx = injectRoutineIntoContext(ctx, name, "")
 		}
 
 		return fn(ctx)

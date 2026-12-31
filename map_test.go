@@ -211,3 +211,18 @@ func TestMap_panic(t *testing.T) {
 	assert.Equal(t, 10, results[0])
 	assert.Equal(t, 30, results[2])
 }
+
+func TestMap_defaultName(t *testing.T) {
+	t.Parallel()
+
+	for want, opts := range map[string][]gofuncy.GroupOption{
+		"gofuncy.map": nil,
+		"custom":      {gofuncy.WithName("custom")},
+	} {
+		_, err := gofuncy.Map(t.Context(), []int{1}, func(ctx context.Context, _ int) (int, error) {
+			assert.Equal(t, want, gofuncy.NameFromContext(ctx))
+			return 0, nil
+		}, opts...)
+		require.NoError(t, err)
+	}
+}

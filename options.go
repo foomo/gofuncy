@@ -52,7 +52,7 @@ func (f groupOnlyOpt) applyGroup(o *options) { f(o) }
 // ------------------------------------------------------------------------------------------------
 
 // options holds the resolved settings of a [Go], [Do], [Wait] call or a [Group].
-type options struct { //nolint:recvcheck
+type options struct {
 	l              *slog.Logger
 	name           string
 	timeout        time.Duration
@@ -109,75 +109,6 @@ func (o *options) tracer() trace.Tracer {
 	return tp.Tracer(ScopeName)
 }
 
-// merge returns a new options with override values applied on top of o.
-// Booleans are OR'd, slices are appended, pointers/interfaces use override if non-zero.
-// Group-specific fields (limit, failFast) are not merged.
-func (o options) merge(override options) options {
-	if override.name != "" {
-		o.name = override.name
-	}
-
-	if override.l != nil {
-		o.l = override.l
-	}
-
-	if len(override.middlewares) > 0 {
-		merged := make([]Middleware, len(o.middlewares)+len(override.middlewares))
-		copy(merged, o.middlewares)
-		copy(merged[len(o.middlewares):], override.middlewares)
-		o.middlewares = merged
-	}
-
-	if override.timeout > 0 {
-		o.timeout = override.timeout
-	}
-
-	if override.stallThreshold > 0 {
-		o.stallThreshold = override.stallThreshold
-	}
-
-	if override.stallHandler != nil {
-		o.stallHandler = override.stallHandler
-	}
-
-	o.tracing = o.tracing || override.tracing
-	o.detachedTrace = o.detachedTrace || override.detachedTrace
-	o.childTrace = o.childTrace || override.childTrace
-	o.spawnEvent = o.spawnEvent || override.spawnEvent
-	o.startedCounter = o.startedCounter || override.startedCounter
-	o.errorCounter = o.errorCounter || override.errorCounter
-	o.activeUpDownCounter = o.activeUpDownCounter || override.activeUpDownCounter
-	o.durationHistogram = o.durationHistogram || override.durationHistogram
-
-	if override.meterProvider != nil {
-		o.meterProvider = override.meterProvider
-	}
-
-	if override.tracerProvider != nil {
-		o.tracerProvider = override.tracerProvider
-	}
-
-	if override.limiter != nil {
-		o.limiter = override.limiter
-	}
-
-	if override.retryAttempts > 0 {
-		o.retryAttempts = override.retryAttempts
-		o.retryOpts = override.retryOpts
-	}
-
-	if override.circuitBreaker != nil {
-		o.circuitBreaker = override.circuitBreaker
-	}
-
-	if override.fallbackFn != nil {
-		o.fallbackFn = override.fallbackFn
-		o.fallbackOpts = override.fallbackOpts
-	}
-
-	return o
-}
-
 // ------------------------------------------------------------------------------------------------
 // ~ Constructors
 // ------------------------------------------------------------------------------------------------
@@ -218,26 +149,13 @@ func newGroupOptions(opts []GroupOption) options {
 	return o
 }
 
-// newGoOverrideOptions creates options without default name, used for Group.Add() merging.
-func newGoOverrideOptions(opts []GoOption) options {
-	var o options
-
-	for _, opt := range opts {
-		if opt != nil {
-			opt.applyGo(&o)
-		}
-	}
-
-	return o
-}
-
 // ------------------------------------------------------------------------------------------------
 // ~ Shared options (Go, NewGroup, Add)
 // ------------------------------------------------------------------------------------------------
 
 // WithName sets the routine name used for context injection, metrics, and
-// tracing. When omitted, each function uses a low-cardinality default
-// (e.g. "gofuncy.go", "gofuncy.do").
+// tracing. When omitted, most functions use a low-cardinality default
+// (e.g. "gofuncy.go"); Do and NewGroup use "noname".
 func WithName(name string) baseOpt {
 	return func(o *options) {
 		o.name = name
@@ -342,7 +260,8 @@ func WithTracerProvider(tp trace.TracerProvider) baseOpt {
 	}
 }
 
-// WithLimiter sets a shared weighted semaphore for concurrency control.
+// WithLimiter sets a shared weighted semaphore for concurrency control. In a Group
+// with WithLimit, both limits apply.
 func WithLimiter(l *semaphore.Weighted) baseOpt {
 	return func(o *options) {
 		o.limiter = l
@@ -413,7 +332,8 @@ func WithCallerSkip(skip int) goOnlyOpt {
 	}
 }
 
-// WithErrorHandler sets a custom error handler.
+// WithErrorHandler sets a custom error handler for functions that do not return
+// the error, such as Go and Start. It has no effect on Do, Wait and Group.Add.
 func WithErrorHandler(h ErrorHandler) goOnlyOpt {
 	return func(o *options) {
 		o.errorHandler = h

@@ -112,3 +112,25 @@ func TestContext_existingDeadlineShorterThanTimeout(t *testing.T) {
 		t.Fatal("timed out — parent deadline should have triggered within 20ms")
 	}
 }
+
+func TestContext_nestedNames(t *testing.T) {
+	t.Parallel()
+
+	err := gofuncy.Do(t.Context(), func(ctx context.Context) error {
+		return gofuncy.Do(ctx, func(ctx context.Context) error {
+			// Root resets the hierarchy
+			root := gofuncy.Ctx(ctx).Root()
+			assert.Equal(t, gofuncy.NameRoot, gofuncy.NameFromContext(root)) //nolint:contextcheck
+			assert.Empty(t, gofuncy.ParentFromContext(root))                 //nolint:contextcheck
+
+			// An unnamed routine keeps the name and has the caller as parent
+			return gofuncy.Do(ctx, func(ctx context.Context) error {
+				assert.Equal(t, "b", gofuncy.NameFromContext(ctx))
+				assert.Equal(t, "b", gofuncy.ParentFromContext(ctx))
+
+				return nil
+			})
+		}, gofuncy.WithName("b"))
+	}, gofuncy.WithName("a"))
+	require.NoError(t, err)
+}

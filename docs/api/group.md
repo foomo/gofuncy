@@ -34,7 +34,7 @@ func NewGroup(ctx context.Context, opts ...GroupOption) *Group
 
 | Option | Description |
 |--------|-------------|
-| `WithName(name)` | Custom metric/tracing label. Default: `"gofuncy.FUNC"` |
+| `WithName(name)` | Custom metric/tracing label. Default: `"noname"` |
 
 #### Resilience
 
@@ -89,7 +89,7 @@ Spawns a goroutine to execute `fn` immediately.
 func (g *Group) Add(fn Func, opts ...GoOption)
 ```
 
-Per-function `opts` are merged on top of the group options. Booleans are OR'd, slices are appended, and non-zero values override. Group-specific fields (`limit`, `failFast`) are not merged.
+Per-function `opts` are applied on top of the group options. Middlewares are appended, and all other options override the group value. For example, `WithoutTracing()` disables the span of one function, and `WithTimeout(0)` removes the group timeout. `WithLimit` and `WithFailFast` can only be set on the group.
 
 ### Options
 
@@ -97,7 +97,7 @@ Per-function `opts` are merged on top of the group options. Booleans are OR'd, s
 
 | Option | Description |
 |--------|-------------|
-| `WithName(name)` | Custom metric/tracing label. Default: `"gofuncy.FUNC"` |
+| `WithName(name)` | Custom metric/tracing label. Default: the group name, or `"gofuncy.group.add"` if the group has no name |
 
 #### Resilience
 
@@ -137,11 +137,10 @@ Per-function `opts` are merged on top of the group options. Booleans are OR'd, s
 | `WithStallThreshold(d)` | Log a warning if the goroutine runs longer than `d`. |
 | `WithStallHandler(h)` | Custom callback for stall detection. |
 
-#### Error Handling (Go-only)
+#### Caller Information
 
 | Option | Description |
 |--------|-------------|
-| `WithErrorHandler(h)` | Custom error callback. Default: `slog.ErrorContext`. |
 | `WithCallerSkip(n)` | Adjust stack depth for span caller attributes. |
 
 ## Group.Wait
@@ -162,7 +161,7 @@ If `WithFailFast` was set, the group's context is cancelled after `Wait` returns
 
 1. `NewGroup` creates the group. If `WithFailFast` is set, a cancellable context is created. If `WithLimit` is set, a buffered channel semaphore is initialized. If tracing is enabled, a span is started.
 2. Each `Add` call immediately spawns a goroutine. The function is wrapped with panic recovery, user middlewares, metrics, tracing, stall detection, and timeout (same chain as `Go`).
-3. If a `WithLimiter` semaphore is set on the group or per-function, it is acquired before the goroutine starts. If `WithLimit` is set, the internal channel semaphore is used instead.
+3. If `WithLimit` is set, `Add` waits for a free slot in the group. If a `WithLimiter` semaphore is set on the group or per function, `Add` then acquires it. Both limits apply, and both are acquired before the goroutine starts.
 4. Errors are stored by index. If `WithFailFast` is set, the first error cancels the group context.
 5. `Wait` blocks until all goroutines complete, finalizes the span, records the duration histogram, and returns joined errors.
 

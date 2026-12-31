@@ -3,12 +3,14 @@ package gofuncy
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/foomo/gofuncy/semconv"
 	"github.com/foomo/gofuncy/semconv/gofuncyconv"
@@ -82,68 +84,45 @@ func NewGroup(ctx context.Context, opts ...GroupOption) *Group {
 	return g
 }
 
-// Add spawns a goroutine to execute fn immediately.
-// Per-function opts are merged on top of the group options (additive).
+// Add spawns a goroutine to execute fn immediately. It blocks while the limits set by
+// WithLimit and WithLimiter are reached.
+// Per-function opts are applied on top of the group options: middlewares are appended,
+// all other options override the group value.
 // User middlewares and panic recovery are applied per fn.
-// Use WithName to set a per-task label; defaults to "gofuncy.group.add".
+// Errors are returned by Wait, so WithErrorHandler has no effect here.
+// Use WithName to set a per-task label; defaults to the group name, or to
+// "gofuncy.group.add" if the group has no name.
 func (g *Group) Add(fn Func, opts ...GoOption) {
 	o := g.o
-	if len(opts) > 0 {
-		o = o.merge(newGoOverrideOptions(opts))
+	o.middlewares = slices.Clip(o.middlewares) // appending must not write to the group's slice
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt.applyGo(&o)
+		}
 	}
 
-	if o.name == "" || o.name == "gofuncy.group" {
+	if o.name == "" || o.name == NameNoName {
 		o.name = "gofuncy.group.add"
 	}
 
 	run := withContextInjection(fn, o.name)
-	run = buildChain(run, &o, "gofuncy.group.add", 3)
+	run = buildChain(run, &o, "gofuncy.group.add", o.callerSkip+3)
 
 	g.mu.Lock()
 	idx := len(g.errs)
 	g.errs = append(g.errs, nil)
 	g.mu.Unlock()
 
-	if o.limiter != nil {
-		if err := o.limiter.Acquire(g.ctx, 1); err != nil {
-			g.mu.Lock()
-			g.errs[idx] = err
-			g.mu.Unlock()
-
-			if g.cancel != nil {
-				g.cancel()
-			}
-
-			return
-		}
-	} else if g.sem != nil {
-		select {
-		case g.sem <- struct{}{}:
-		case <-g.ctx.Done():
-			g.mu.Lock()
-			g.errs[idx] = g.ctx.Err()
-			g.mu.Unlock()
-
-			return
-		}
+	if err := g.acquire(o.limiter); err != nil {
+		g.done(idx, err)
+		return
 	}
 
 	g.wg.Go(func() {
-		if o.limiter != nil {
-			defer o.limiter.Release(1)
-		} else if g.sem != nil {
-			defer func() { <-g.sem }()
-		}
+		defer g.release(o.limiter)
 
-		err := run(g.ctx)
-
-		g.mu.Lock()
-		g.errs[idx] = err
-		g.mu.Unlock()
-
-		if err != nil && g.cancel != nil {
-			g.cancel()
-		}
+		g.done(idx, run(g.ctx))
 	})
 }
 
@@ -202,4 +181,50 @@ func (g *Group) Wait() error {
 	})
 
 	return g.err
+}
+
+// acquire waits for a slot of the group limit and then of the limiter, if set. The
+// shared limiter comes last, so its slots are not held while waiting for the group.
+func (g *Group) acquire(limiter *semaphore.Weighted) error {
+	if g.sem != nil {
+		select {
+		case g.sem <- struct{}{}:
+		case <-g.ctx.Done():
+			return g.ctx.Err()
+		}
+	}
+
+	if limiter != nil {
+		if err := limiter.Acquire(g.ctx, 1); err != nil {
+			if g.sem != nil {
+				<-g.sem
+			}
+
+			return err
+		}
+	}
+
+	return nil
+}
+
+// release frees the slots taken by acquire.
+func (g *Group) release(limiter *semaphore.Weighted) {
+	if limiter != nil {
+		limiter.Release(1)
+	}
+
+	if g.sem != nil {
+		<-g.sem
+	}
+}
+
+// done stores the result of the function at idx and cancels a fail-fast group on error.
+func (g *Group) done(idx int, err error) {
+	g.mu.Lock()
+	g.errs[idx] = err
+	g.mu.Unlock()
+
+	if err != nil && g.cancel != nil {
+		g.cancel()
+	}
 }

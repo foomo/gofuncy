@@ -36,7 +36,7 @@ func TestWithContextInjection_nameOnly(t *testing.T) {
 func TestWithContextInjection_parentOnly(t *testing.T) {
 	t.Parallel()
 
-	ctx := injectNameIntoContext(context.Background(), "parent")
+	ctx := injectRoutineIntoContext(context.Background(), "parent", "")
 
 	fn := withContextInjection(func(ctx context.Context) error {
 		assert.Equal(t, "parent", ParentFromContext(ctx))
@@ -49,7 +49,7 @@ func TestWithContextInjection_parentOnly(t *testing.T) {
 func TestWithContextInjection_nameAndParent(t *testing.T) {
 	t.Parallel()
 
-	ctx := injectNameIntoContext(context.Background(), "parent")
+	ctx := injectRoutineIntoContext(context.Background(), "parent", "")
 
 	fn := withContextInjection(func(ctx context.Context) error {
 		assert.Equal(t, "child", NameFromContext(ctx))
@@ -525,7 +525,7 @@ func TestWithContextInjection_overwritesPrevious(t *testing.T) {
 	t.Parallel()
 
 	// Set name "A" in context, then inject "B" — should get name="B", parent="A"
-	ctx := injectNameIntoContext(context.Background(), "A")
+	ctx := injectRoutineIntoContext(context.Background(), "A", "")
 
 	fn := withContextInjection(func(ctx context.Context) error {
 		assert.Equal(t, "B", NameFromContext(ctx))

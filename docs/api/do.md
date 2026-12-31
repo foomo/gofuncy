@@ -33,7 +33,7 @@ func Do(ctx context.Context, fn Func, opts ...GoOption) error
 
 | Option | Description |
 |--------|-------------|
-| `WithName(name)` | Custom metric/tracing label. Default: `"gofuncy.do"` |
+| `WithName(name)` | Custom metric/tracing label. Default: `"noname"` |
 
 ### Resilience
 

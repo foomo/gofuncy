@@ -39,6 +39,8 @@ func StartWithStop(ctx context.Context, fn func(ctx context.Context, stop StopFu
 	}
 
 	go func(ctx context.Context) {
+		defer cancel()
+
 		if o.limiter != nil {
 			defer o.limiter.Release(1)
 		}

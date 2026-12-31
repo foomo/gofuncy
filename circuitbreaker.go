@@ -24,7 +24,7 @@ type CircuitBreakerOption func(*circuitBreakerConfig)
 type circuitBreakerConfig struct {
 	threshold     int
 	cooldown      time.Duration
-	failureIf     func(error) bool
+	failureIf     func(error) bool // nil selects defaultCircuitBreakerFailureIf
 	onStateChange func(from, to CircuitState)
 }
 
@@ -61,6 +61,7 @@ type CircuitBreaker struct {
 	state        CircuitState
 	failures     int
 	lastFailedAt time.Time
+	generation   uint64 // incremented on every state change
 	cfg          circuitBreakerConfig
 }
 
@@ -70,7 +71,6 @@ func NewCircuitBreaker(opts ...CircuitBreakerOption) *CircuitBreaker {
 		cfg: circuitBreakerConfig{
 			threshold: 5,
 			cooldown:  30 * time.Second,
-			failureIf: defaultCircuitBreakerFailureIf,
 		},
 	}
 
@@ -90,6 +90,8 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 
 	return func(fn Func) Func {
 		return func(ctx context.Context) error {
+			var generation uint64
+
 			cb.mu.Lock()
 
 			switch cb.state {
@@ -103,6 +105,7 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 				}
 				// Cooldown elapsed — transition to half-open for a probe
 				notify, from := cb.transition(CircuitHalfOpen)
+				generation = cb.generation
 				cb.mu.Unlock()
 
 				if notify != nil {
@@ -118,54 +121,69 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 				return ErrCircuitOpen
 
 			default: // CircuitClosed
+				generation = cb.generation
 				cb.mu.Unlock()
 			}
 
 			err := fn(ctx)
-
-			cb.mu.Lock()
-
-			var (
-				notify       func(CircuitState, CircuitState)
-				from         CircuitState
-				transitionTo CircuitState
-			)
-
-			if err != nil && cb.cfg.failureIf(err) {
-				cb.failures++
-				cb.lastFailedAt = time.Now()
-
-				if cb.failures >= cb.cfg.threshold {
-					notify, from = cb.transition(CircuitOpen)
-					transitionTo = CircuitOpen
-				}
-
-				cb.mu.Unlock()
-
-				if notify != nil {
-					notify(from, transitionTo)
-				}
-
-				return err
-			}
-
-			// Success — reset
-			cb.failures = 0
-
-			if cb.state == CircuitHalfOpen {
-				notify, from = cb.transition(CircuitClosed)
-				transitionTo = CircuitClosed
-			}
-
-			cb.mu.Unlock()
-
-			if notify != nil {
-				notify(from, transitionTo)
-			}
+			cb.record(ctx, generation, err)
 
 			return err
 		}
 	}
+}
+
+// record applies the result of a call that was admitted in the given generation.
+// Results from an earlier generation are stale and do not affect the state.
+func (cb *CircuitBreaker) record(ctx context.Context, generation uint64, err error) {
+	failed := err != nil && cb.isFailure(ctx, err)
+
+	cb.mu.Lock()
+
+	if generation != cb.generation {
+		cb.mu.Unlock()
+		return
+	}
+
+	to := cb.state
+
+	switch {
+	case failed:
+		cb.failures++
+		cb.lastFailedAt = time.Now()
+
+		if cb.state == CircuitHalfOpen || cb.failures >= cb.cfg.threshold {
+			to = CircuitOpen
+		}
+	case err == nil:
+		cb.failures = 0
+		to = CircuitClosed
+	case cb.state == CircuitHalfOpen:
+		// Ignored error: the probe is inconclusive. The cooldown has already
+		// elapsed, so the next call probes again.
+		to = CircuitOpen
+	}
+
+	if to == cb.state {
+		cb.mu.Unlock()
+		return
+	}
+
+	notify, from := cb.transition(to)
+	cb.mu.Unlock()
+
+	if notify != nil {
+		notify(from, to)
+	}
+}
+
+// isFailure reports whether err counts as a failure of the protected dependency.
+func (cb *CircuitBreaker) isFailure(ctx context.Context, err error) bool {
+	if cb.cfg.failureIf != nil {
+		return cb.cfg.failureIf(err)
+	}
+
+	return defaultCircuitBreakerFailureIf(ctx, err)
 }
 
 // transition sets the new state and returns the callback to invoke after
@@ -173,6 +191,7 @@ func (cb *CircuitBreaker) middleware(m metric.Meter, name string) Middleware {
 func (cb *CircuitBreaker) transition(to CircuitState) (func(CircuitState, CircuitState), CircuitState) {
 	prev := cb.state
 	cb.state = to
+	cb.generation++
 
 	if cb.cfg.onStateChange != nil && prev != to {
 		return cb.cfg.onStateChange, prev
@@ -198,7 +217,10 @@ func CircuitBreakerCooldown(d time.Duration) CircuitBreakerOption {
 }
 
 // CircuitBreakerIf sets a custom function to determine whether an error counts
-// as a failure. By default, all errors except context errors and panics count.
+// as a failure. By default, all errors count except context.Canceled, panics, and
+// context.DeadlineExceeded when the caller's own context has ended. A timeout from
+// WithTimeout or from within the function therefore counts.
+// Errors that do not count neither reset the failure count nor close the circuit.
 func CircuitBreakerIf(fn func(error) bool) CircuitBreakerOption {
 	return func(c *circuitBreakerConfig) {
 		c.failureIf = fn
@@ -213,8 +235,15 @@ func CircuitBreakerOnStateChange(fn func(from, to CircuitState)) CircuitBreakerO
 	}
 }
 
-func defaultCircuitBreakerFailureIf(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+// defaultCircuitBreakerFailureIf counts all errors except cancellations, panics,
+// and timeouts caused by the caller's context. ctx is the caller's context, which
+// is still active when only a per-call timeout has expired.
+func defaultCircuitBreakerFailureIf(ctx context.Context, err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() != nil {
 		return false
 	}
 

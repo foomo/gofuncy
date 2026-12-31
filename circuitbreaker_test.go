@@ -281,3 +281,196 @@ func TestCircuitBreaker_composesWithRetry(t *testing.T) {
 	// Retry exhausted 3 attempts, circuit sees 1 final failure
 	assert.Equal(t, int32(3), calls.Load())
 }
+
+func TestCircuitBreaker_lateSuccessKeepsProbeRecoverable(t *testing.T) {
+	t.Parallel()
+
+	const cooldown = 10 * time.Millisecond
+
+	cb := gofuncy.NewCircuitBreaker(
+		gofuncy.CircuitBreakerThreshold(2),
+		gofuncy.CircuitBreakerCooldown(cooldown),
+	)
+	fail := func(context.Context) error { return errors.New("fail") }
+	succeed := func(context.Context) error { return nil }
+
+	// A slow call is admitted while the circuit is closed
+	started := make(chan struct{})
+	release := make(chan struct{})
+	wait := gofuncy.Wait(t.Context(), func(context.Context) error {
+		close(started)
+		<-release
+
+		return nil
+	}, gofuncy.WithCircuitBreaker(cb))
+
+	<-started
+
+	for range 2 {
+		require.EqualError(t, gofuncy.Do(t.Context(), fail, gofuncy.WithCircuitBreaker(cb)), "fail")
+	}
+
+	// It succeeds after the circuit opened
+	close(release)
+	require.NoError(t, wait())
+
+	// A single failed probe reopens the circuit
+	time.Sleep(2 * cooldown)
+	require.EqualError(t, gofuncy.Do(t.Context(), fail, gofuncy.WithCircuitBreaker(cb)), "fail")
+
+	// The next probe is admitted after another cooldown
+	time.Sleep(2 * cooldown)
+	require.NoError(t, gofuncy.Do(t.Context(), succeed, gofuncy.WithCircuitBreaker(cb)))
+}
+
+func TestCircuitBreaker_staleSuccessDoesNotCloseHalfOpen(t *testing.T) {
+	t.Parallel()
+
+	const cooldown = 10 * time.Millisecond
+
+	cb := gofuncy.NewCircuitBreaker(
+		gofuncy.CircuitBreakerThreshold(1),
+		gofuncy.CircuitBreakerCooldown(cooldown),
+	)
+
+	block := func(started, release chan struct{}) gofuncy.Func {
+		return func(context.Context) error {
+			close(started)
+			<-release
+
+			return nil
+		}
+	}
+
+	staleStarted, staleRelease := make(chan struct{}), make(chan struct{})
+	waitStale := gofuncy.Wait(t.Context(), block(staleStarted, staleRelease), gofuncy.WithCircuitBreaker(cb))
+
+	<-staleStarted
+
+	require.Error(t, gofuncy.Do(t.Context(), func(context.Context) error {
+		return errors.New("fail")
+	}, gofuncy.WithCircuitBreaker(cb)))
+	time.Sleep(2 * cooldown)
+
+	probeStarted, probeRelease := make(chan struct{}), make(chan struct{})
+	waitProbe := gofuncy.Wait(t.Context(), block(probeStarted, probeRelease), gofuncy.WithCircuitBreaker(cb))
+
+	<-probeStarted
+
+	// The stale call succeeds while the probe is in flight
+	close(staleRelease)
+	require.NoError(t, waitStale())
+
+	succeed := func(context.Context) error { return nil }
+	require.ErrorIs(t, gofuncy.Do(t.Context(), succeed, gofuncy.WithCircuitBreaker(cb)), gofuncy.ErrCircuitOpen)
+
+	// Only the probe closes the circuit
+	close(probeRelease)
+	require.NoError(t, waitProbe())
+	require.NoError(t, gofuncy.Do(t.Context(), succeed, gofuncy.WithCircuitBreaker(cb)))
+}
+
+func TestCircuitBreaker_ignoredErrorDoesNotCloseHalfOpen(t *testing.T) {
+	t.Parallel()
+
+	const cooldown = 10 * time.Millisecond
+
+	var transitions []string
+
+	cb := gofuncy.NewCircuitBreaker(
+		gofuncy.CircuitBreakerThreshold(1),
+		gofuncy.CircuitBreakerCooldown(cooldown),
+		gofuncy.CircuitBreakerOnStateChange(func(from, to gofuncy.CircuitState) {
+			transitions = append(transitions, fmt.Sprintf("%s->%s", from, to))
+		}),
+	)
+
+	require.Error(t, gofuncy.Do(t.Context(), func(context.Context) error {
+		return errors.New("fail")
+	}, gofuncy.WithCircuitBreaker(cb)))
+	time.Sleep(2 * cooldown)
+
+	// An inconclusive probe returns to open
+	require.ErrorIs(t, gofuncy.Do(t.Context(), func(context.Context) error {
+		return context.Canceled
+	}, gofuncy.WithCircuitBreaker(cb)), context.Canceled)
+
+	// The next call probes again without another cooldown
+	require.NoError(t, gofuncy.Do(t.Context(), func(context.Context) error {
+		return nil
+	}, gofuncy.WithCircuitBreaker(cb)))
+
+	assert.Equal(t, []string{
+		"closed->open",
+		"open->half-open",
+		"half-open->open",
+		"open->half-open",
+		"half-open->closed",
+	}, transitions)
+}
+
+func TestCircuitBreaker_ignoredErrorKeepsFailureCount(t *testing.T) {
+	t.Parallel()
+
+	cb := gofuncy.NewCircuitBreaker(
+		gofuncy.CircuitBreakerThreshold(2),
+		gofuncy.CircuitBreakerCooldown(time.Hour),
+	)
+	fail := errors.New("fail")
+
+	for _, want := range []error{fail, context.Canceled, fail} {
+		require.ErrorIs(t, gofuncy.Do(t.Context(), func(context.Context) error {
+			return want
+		}, gofuncy.WithCircuitBreaker(cb)), want)
+	}
+
+	require.ErrorIs(t, gofuncy.Do(t.Context(), func(context.Context) error {
+		return nil
+	}, gofuncy.WithCircuitBreaker(cb)), gofuncy.ErrCircuitOpen)
+}
+
+func TestCircuitBreaker_timeoutCountsAsFailure(t *testing.T) {
+	t.Parallel()
+
+	cb := gofuncy.NewCircuitBreaker(
+		gofuncy.CircuitBreakerThreshold(2),
+		gofuncy.CircuitBreakerCooldown(time.Hour),
+	)
+	hang := func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+
+	for range 2 {
+		require.ErrorIs(t, gofuncy.Do(t.Context(), hang,
+			gofuncy.WithTimeout(time.Millisecond),
+			gofuncy.WithCircuitBreaker(cb),
+		), context.DeadlineExceeded)
+	}
+
+	require.ErrorIs(t, gofuncy.Do(t.Context(), hang, gofuncy.WithCircuitBreaker(cb)), gofuncy.ErrCircuitOpen)
+}
+
+func TestCircuitBreaker_ignoresCallerDeadline(t *testing.T) {
+	t.Parallel()
+
+	cb := gofuncy.NewCircuitBreaker(
+		gofuncy.CircuitBreakerThreshold(1),
+		gofuncy.CircuitBreakerCooldown(time.Hour),
+	)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancel()
+
+	require.ErrorIs(t, gofuncy.Do(ctx, func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	},
+		gofuncy.WithTimeout(time.Hour),
+		gofuncy.WithCircuitBreaker(cb),
+	), context.DeadlineExceeded)
+
+	require.NoError(t, gofuncy.Do(t.Context(), func(context.Context) error {
+		return nil
+	}, gofuncy.WithCircuitBreaker(cb)))
+}

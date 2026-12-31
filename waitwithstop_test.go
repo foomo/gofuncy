@@ -107,3 +107,21 @@ func TestWaitWithStop_withTimeout(t *testing.T) {
 
 	require.ErrorIs(t, wait(), context.DeadlineExceeded)
 }
+
+func TestWaitWithStop_releasesContextOnReturn(t *testing.T) {
+	t.Parallel()
+
+	ctxs := make(chan context.Context, 1)
+
+	wait := gofuncy.WaitWithStop(t.Context(), func(ctx context.Context, _ gofuncy.StopFunc) error {
+		ctxs <- ctx
+		return nil
+	})
+	require.NoError(t, wait())
+
+	select {
+	case <-(<-ctxs).Done():
+	case <-time.After(time.Second):
+		t.Fatal("context was not released after fn returned")
+	}
+}

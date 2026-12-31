@@ -1,7 +1,9 @@
 package gofuncy
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"runtime/debug"
 )
 
@@ -33,5 +35,17 @@ func recoverError(err *error) {
 			Value: r,
 			Stack: debug.Stack(),
 		}
+	}
+}
+
+// logPanic recovers a panic from a handler that has no caller to return an error to.
+// Usage: defer logPanic(ctx, l, msg, name)
+func logPanic(ctx context.Context, l *slog.Logger, msg, name string) {
+	if r := recover(); r != nil {
+		if l == nil {
+			l = slog.Default()
+		}
+
+		l.ErrorContext(ctx, msg, "name", name, "panic", r, "stack", string(debug.Stack()))
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -473,4 +474,56 @@ func TestCircuitBreaker_ignoresCallerDeadline(t *testing.T) {
 	require.NoError(t, gofuncy.Do(t.Context(), func(context.Context) error {
 		return nil
 	}, gofuncy.WithCircuitBreaker(cb)))
+}
+
+func TestCircuitBreaker_panicInProbeCallbackKeepsProbeRecoverable(t *testing.T) {
+	t.Parallel()
+
+	const cooldown = 10 * time.Millisecond
+
+	tests := map[string]struct {
+		cbOpts   []gofuncy.CircuitBreakerOption
+		callOpts []gofuncy.GoOption
+	}{
+		"retry callback": {
+			callOpts: []gofuncy.GoOption{gofuncy.WithRetry(2, gofuncy.RetryOnRetry(func(context.Context, int, error) {
+				panic("boom")
+			}))},
+		},
+		"state change callback": {
+			cbOpts: []gofuncy.CircuitBreakerOption{gofuncy.CircuitBreakerOnStateChange(func() func(_, to gofuncy.CircuitState) {
+				var once sync.Once
+
+				return func(_, to gofuncy.CircuitState) {
+					if to == gofuncy.CircuitHalfOpen {
+						once.Do(func() { panic("boom") })
+					}
+				}
+			}())},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			cb := gofuncy.NewCircuitBreaker(append(tt.cbOpts,
+				gofuncy.CircuitBreakerThreshold(1),
+				gofuncy.CircuitBreakerCooldown(cooldown),
+			)...)
+			fail := func(context.Context) error { return errors.New("fail") }
+
+			require.EqualError(t, gofuncy.Do(t.Context(), fail, gofuncy.WithCircuitBreaker(cb)), "fail")
+			time.Sleep(2 * cooldown)
+
+			var panicErr *gofuncy.PanicError
+
+			require.ErrorAs(t, gofuncy.Do(t.Context(), fail, append(tt.callOpts, gofuncy.WithCircuitBreaker(cb))...), &panicErr)
+
+			// The next call probes again
+			require.NoError(t, gofuncy.Do(t.Context(), func(context.Context) error {
+				return nil
+			}, gofuncy.WithCircuitBreaker(cb)))
+		})
+	}
 }

@@ -174,7 +174,10 @@ func withStallDetector(fn Func, threshold time.Duration, handler StallHandler, m
 			stalled.Add(ctx, 1, name)
 
 			if handler != nil {
+				defer logPanic(ctx, l, "gofuncy: stall handler panicked", name)
+
 				handler(ctx, name, threshold)
+
 				return
 			}
 
@@ -220,6 +223,11 @@ func buildChain(fn Func, o *options, spanName string, callerSkip int) Func {
 		run = m(run)
 	}
 
+	// user callbacks run outside the innermost recover
+	if o.retryAttempts > 1 || o.circuitBreaker != nil || o.fallbackFn != nil || len(o.middlewares) > 0 {
+		run = withRecover(run)
+	}
+
 	if o.startedCounter || o.errorCounter || o.activeUpDownCounter || o.durationHistogram {
 		m := o.meter()
 
@@ -253,7 +261,10 @@ func buildChain(fn Func, o *options, spanName string, callerSkip int) Func {
 
 func handleError(ctx context.Context, err error, handler ErrorHandler, l *slog.Logger, name string) {
 	if handler != nil {
+		defer logPanic(ctx, l, "gofuncy: error handler panicked", name)
+
 		handler(ctx, err)
+
 		return
 	}
 

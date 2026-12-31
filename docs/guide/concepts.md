@@ -53,6 +53,8 @@ type PanicError struct {
 }
 ```
 
+A panic in a user middleware, a fallback, or a retry or circuit breaker callback is also returned as a `*PanicError`. Error handlers and stall handlers have no caller to return an error to, so gofuncy recovers their panics and logs them with the stack trace.
+
 You can check for panics using `errors.As`:
 
 ```go

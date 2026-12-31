@@ -7,12 +7,5 @@ builds:
 release:
   prerelease: auto
 
-archives:
-  - format: tar.gz
-    format_overrides:
-      - goos: windows
-        format: zip
-    files: [ LICENSE, README.md ]
-
 changelog:
   use: github-native

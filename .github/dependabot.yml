@@ -41,7 +41,7 @@ updates:
     cooldown:
       default-days: 7
       semver-minor-days: 7
-      semver-patch-days: 3
+      semver-patch-days: 7
 
   - package-ecosystem: gomod
     commit-message: { prefix: chore(gomod) }
@@ -67,5 +67,5 @@ updates:
     cooldown:
       default-days: 7
       semver-minor-days: 7
-      semver-patch-days: 3
+      semver-patch-days: 7
       exclude: [ "github.com/foomo/*" ]

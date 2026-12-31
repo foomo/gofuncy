@@ -3,7 +3,7 @@ module github.com/foomo/gofuncy
 go 1.27
 
 require (
-	github.com/foomo/go v0.17.1
+	github.com/foomo/go v0.17.2
 	github.com/foomo/opentelemetry-go v0.5.0
 	github.com/foomo/opentelemetry-go/exporters/glossy/glossymetric v0.5.0
 	github.com/foomo/opentelemetry-go/exporters/glossy/glossytrace v0.5.0

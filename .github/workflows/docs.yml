@@ -10,13 +10,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  pages: write
-  contents: read
-  id-token: write
+permissions: {}
 
 jobs:
   docs:
+    permissions:
+      contents: read
+      id-token: write
+      pages: write
     timeout-minutes: 20
     runs-on: ubuntu-latest
     environment:
@@ -29,6 +30,7 @@ jobs:
       # https://github.com/jdx/mise-action/releases
       - uses: jdx/mise-action@f5be966e4a917d54244728e6a5fdcd1d93a35e6c # v5.2.6
         with:
+          cache: false
           install_args: bun
 
       - name: Install dependencies

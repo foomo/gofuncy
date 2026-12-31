@@ -1,0 +1,19 @@
+#:schema https://raw.githubusercontent.com/ossf/osv-schema/refs/heads/main/validation/schema.json
+# https://google.github.io/osv-scanner/configuration/
+
+# The docs site is static. vite and esbuild only run on a developer machine or in
+# CI, and the known advisories affect their dev server, which listens on localhost.
+# The entries are pinned to a version, so an update triggers a new review.
+[[PackageOverrides]]
+name = "vite"
+version = "5.4.21"
+ecosystem = "npm"
+vulnerability.ignore = true
+reason = "Dev server only, not part of the static docs output. Required by vitepress 1.6.4."
+
+[[PackageOverrides]]
+name = "esbuild"
+version = "0.21.5"
+ecosystem = "npm"
+vulnerability.ignore = true
+reason = "Dev server only, not part of the static docs output. Required by vite 5."

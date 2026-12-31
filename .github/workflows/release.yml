@@ -18,8 +18,6 @@ jobs:
   test:
     permissions:
       contents: read
-    secrets:
-      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
     uses: ./.github/workflows/test.yml
 
   release:

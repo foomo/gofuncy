@@ -32,7 +32,7 @@ endif
 
 .PHONY: check
 ## Run lint & test
-check: tidy generate actionlint lint.fix test.race test.bench audit
+check: tidy actionlint generate lint.fix test.race test.bench audit
 
 .PHONY: tidy
 ## Run go mod tidy
@@ -117,14 +117,14 @@ godocs:
 ## Run security audit
 audit:
 	@echo "〉security audit"
-	@govulncheck -tags=safe ./...
+	@osv-scanner scan source --no-call-analysis=all --config=.osv-scanner.toml -r .
 
 ### Utils
 
 .PHONY: actionlint
 ## Run actionlint
 actionlint:
-	@actionlint
+	@arbitre
 
 .PHONY: help
 # https://patorjk.com/software/taag/#p=display&f=Future+Smooth&t=gofuncy&x=none&v=4&h=4&w=80&we=false
